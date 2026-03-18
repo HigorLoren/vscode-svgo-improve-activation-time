@@ -8,24 +8,28 @@ import {
   type TextDocument,
   type TextEditor,
 } from 'vscode';
-import merge from 'lodash.merge';
-import {
-  loadConfig,
-  optimize,
-  builtinPlugins,
-  type Config,
-  type PluginConfig,
-  type BuiltinsWithOptionalParams,
-} from 'svgo';
+import type {Config, PluginConfig, BuiltinsWithOptionalParams} from 'svgo';
 import setText from './set-text.js';
 
-const presetDefault = builtinPlugins.find(p => p.name === 'preset-default');
+// Plugin name lists derived from builtinPlugins — computed once on first command invocation.
+// Node's built-in ES module cache ensures 'svgo' is loaded at most once per session.
+let defaultPlugins: Set<string> | undefined;
+let builtins: string[] | undefined;
 
-// Name of all plugins that are enabled/invoked by default.
-const defaultPlugins = new Set(presetDefault?.plugins?.map(p => p.name));
+async function getPluginLists(): Promise<{defaultPlugins: Set<string>; builtins: string[]}> {
+  if (defaultPlugins && builtins) {
+    return {defaultPlugins, builtins};
+  }
 
-// Name of all builtin plugins, excluding presets.
-const builtins = builtinPlugins.filter(p => !p.isPreset).map(p => p.name);
+  const {builtinPlugins} = await import('svgo');
+  const presetDefault = builtinPlugins.find(p => p.name === 'preset-default');
+  // Name of all plugins that are enabled/invoked by default.
+  defaultPlugins = new Set(presetDefault?.plugins?.map(p => p.name));
+  // Name of all builtin plugins, excluding presets.
+  builtins = builtinPlugins.filter(p => !p.isPreset).map(p => p.name);
+
+  return {defaultPlugins, builtins};
+}
 
 function isSvg({languageId, fileName}: TextDocument): boolean {
   return languageId === 'xml' && fileName.endsWith('.svg');
@@ -36,8 +40,9 @@ function isSupportedPlugin(plugin: string): plugin is keyof BuiltinsWithOptional
   return svgoConfig.has(plugin);
 }
 
-function getPluginConfig(): Config {
+async function getPluginConfig(): Promise<Config> {
   const svgoConfig = workspace.getConfiguration('svgo');
+  const {defaultPlugins: dp, builtins: b} = await getPluginLists();
 
   // Use 'preset-default' plugin to override defaults
   // https://svgo.dev/docs/preset-default/
@@ -50,13 +55,13 @@ function getPluginConfig(): Config {
 
   const otherPlugins: Array<keyof BuiltinsWithOptionalParams> = [];
 
-  for (const plugin of builtins) {
+  for (const plugin of b) {
     // If plugin is configured by workspace config
     if (!isSupportedPlugin(plugin)) {
       continue;
     }
 
-    if (defaultPlugins.has(plugin)) {
+    if (dp.has(plugin)) {
       defaultPlugin.params.overrides[plugin] = svgoConfig.get<boolean>(plugin);
     } else if (svgoConfig.get<boolean>(plugin)) {
       otherPlugins.push(plugin);
@@ -64,9 +69,7 @@ function getPluginConfig(): Config {
   }
 
   const plugins = [defaultPlugin, ...otherPlugins];
-  const pluginConfig: Config = {plugins};
-
-  return pluginConfig;
+  return {plugins};
 }
 
 async function getProjectConfig(): Promise<Config> {
@@ -82,6 +85,7 @@ async function getProjectConfig(): Promise<Config> {
       return {};
     }
 
+    const {loadConfig} = await import('svgo');
     const projectConfig = await loadConfig(configFile.fsPath);
     return projectConfig;
   } catch (error: unknown) {
@@ -92,7 +96,8 @@ async function getProjectConfig(): Promise<Config> {
 }
 
 async function getConfig(config: Config): Promise<Config> {
-  const pluginConfig = getPluginConfig();
+  const {default: merge} = await import('lodash.merge');
+  const pluginConfig = await getPluginConfig();
   const projectConfig = await getProjectConfig();
 
   return merge(pluginConfig, projectConfig, config);
@@ -105,6 +110,7 @@ async function processTextEditor(textEditor: TextEditor, config?: Config, cascad
 
   const finalConfig = cascadeConfig ? await getConfig(config) : config;
   const text = textEditor.document.getText();
+  const {optimize} = await import('svgo');
   const {data} = optimize(text, finalConfig);
   await setText(data, textEditor);
 }

@@ -26,7 +26,8 @@
     "test": "xo"
   },
   "activationEvents": [
-    "onLanguage:xml"
+    "onCommand:svgo.minify",
+    "onCommand:svgo.format"
   ],
   "contributes": {
     "commands": [
